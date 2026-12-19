@@ -111,7 +111,7 @@ def _format_help(key_prefix: str) -> None:
             "encodings, `;` delimiters, and decimal commas are handled automatically. "
             "A `%` in the uncertainty column's header marks that whole column relative."
         )
-        st.dataframe(_template_frame(), use_container_width=True, hide_index=True)
+        st.dataframe(_template_frame(), width="stretch", hide_index=True)
         tmpl = _template_frame()
         c1, c2 = st.columns(2)
         c1.download_button(
@@ -384,7 +384,7 @@ def _forward_tab() -> None:
             reference_label="Reference date (of the pasted values)",
             target_label="Decay to date",
         )
-        run = st.button("Decay", type="primary", key="fwd_run", use_container_width=True)
+        run = st.button("Decay", type="primary", key="fwd_run", width="stretch")
 
     # st.button() only returns True on the single rerun triggered by the
     # click itself -- every subsequent rerun (e.g. from a later widget
@@ -459,7 +459,7 @@ def _forward_tab() -> None:
     quantity_col = table.columns[-1]  # the numeric quantity column
     st.dataframe(
         table,
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={quantity_col: st.column_config.NumberColumn(format="%.4g")},
     )
@@ -658,7 +658,7 @@ def _reverse_tab() -> None:
         )
         run = st.button(
             "Reconstruct original", type="primary", disabled=not closed_system,
-            key="rev_run", use_container_width=True,
+            key="rev_run", width="stretch",
         )
         if not closed_system:
             st.caption("Acknowledge the closed-system assumption to enable reconstruction.")
@@ -739,7 +739,7 @@ def _reverse_tab() -> None:
     if table.empty:
         st.info("Nothing to reconstruct (no radioactive nuclides in the input).")
         return
-    st.dataframe(table, use_container_width=True, hide_index=True)
+    st.dataframe(table, width="stretch", hide_index=True)
     _download_buttons(table, "reconstructed_t0", "rev")
 
     footnotes.insert(
@@ -773,7 +773,7 @@ def _reverse_tab() -> None:
             "The reconstructed original composition decayed forward by the known age, "
             "compared with what you measured today. A mismatch means the result is suspect."
         )
-        st.dataframe(_reverse_forward_check_table(canon, result), use_container_width=True, hide_index=True)
+        st.dataframe(_reverse_forward_check_table(canon, result), width="stretch", hide_index=True)
 
     with st.expander("Copy table for Excel"):
         st.caption("Click the copy icon in the corner, then paste directly into a spreadsheet.")
@@ -869,7 +869,7 @@ def _age_tab() -> None:
         )
         run = st.button(
             "Solve for age", type="primary", disabled=not closed_system,
-            key="age_run", use_container_width=True,
+            key="age_run", width="stretch",
         )
         if not closed_system:
             st.caption("Acknowledge the assumptions to enable the solve.")
@@ -975,7 +975,7 @@ def _age_tab() -> None:
         "best-fit age, compared with what you measured today:"
     )
     age_table = _age_results_table(canon_today, result)
-    st.dataframe(age_table, use_container_width=True, hide_index=True)
+    st.dataframe(age_table, width="stretch", hide_index=True)
     _download_buttons(age_table, "age_forward_check", "age")
 
 
@@ -1129,7 +1129,7 @@ def _compat_tab() -> None:
         )
         run = st.button(
             "Check compatibility", type="primary", disabled=not closed_system,
-            key="cmp_run", use_container_width=True,
+            key="cmp_run", width="stretch",
         )
         if not closed_system:
             st.caption("Acknowledge the assumptions to enable the check.")
@@ -1223,7 +1223,7 @@ def _compat_tab() -> None:
         "uncertainty (±1σ is a normal miss, beyond ±3σ is a real disagreement):"
     )
     table = _compat_results_table(canon_today, result)
-    st.dataframe(table, use_container_width=True, hide_index=True)
+    st.dataframe(table, width="stretch", hide_index=True)
     _download_buttons(table, "compatibility_check", "cmp")
 
 
