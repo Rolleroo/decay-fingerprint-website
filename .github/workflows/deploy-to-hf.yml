@@ -1,15 +1,29 @@
 # Deploy to the Hugging Face Space on every push to main (and on demand).
 #
-# Tests run first; the Space is only updated if all of them pass.
+# Two jobs, so the Hugging Face token is never present while project code
+# or its dependencies run:
+#   1. test   -- installs the project and runs the full suite. No secrets.
+#   2. deploy -- only if tests pass, only on main. Installs nothing but a
+#                pinned huggingface_hub, then uploads the app files.
 #
 # Only the files the app needs are uploaded (app.py, app/, requirements.txt,
 # .streamlit/). Anything that exists only on the Space -- its README config
 # header, Dockerfile, etc. -- is left untouched, so this cannot break the
 # Space's own setup.
 #
-# One-time setup: add a repository secret named HF_TOKEN holding a Hugging
-# Face access token with write access to the Space
-# (GitHub repo -> Settings -> Secrets and variables -> Actions).
+# Security:
+#   - Third-party actions are pinned to full commit SHAs (tags can be moved).
+#   - The workflow's own GitHub token is read-only.
+#   - Not triggered by pull requests, so code from a PR never runs with the
+#     secret.
+#   - The deploy job runs in the "huggingface" environment. Optionally store
+#     HF_TOKEN as an environment secret there and add a required reviewer,
+#     so every deploy waits for your approval.
+#
+# One-time setup: a secret named HF_TOKEN holding a fine-grained Hugging Face
+# token with write access to this Space only
+# (GitHub repo -> Settings -> Secrets and variables -> Actions, or the
+# "huggingface" environment).
 
 name: Deploy to Hugging Face Space
 
@@ -17,6 +31,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: deploy-hf-space
@@ -26,12 +43,14 @@ env:
   SPACE_ID: RadDecay/rad-decay-tool
 
 jobs:
-  test-and-deploy:
+  test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
           cache: pip
@@ -39,15 +58,32 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
 
-      - name: Run tests (deploy is skipped if any fail)
+      - name: Run tests
         run: python -m pytest -q
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: huggingface
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install the upload client only
+        run: pip install "huggingface_hub==2.8.0"
 
       - name: Check the HF_TOKEN secret is set
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           if [ -z "$HF_TOKEN" ]; then
-            echo "::error::Add a repository secret named HF_TOKEN (Hugging Face token with write access to $SPACE_ID)."
+            echo "::error::Add a secret named HF_TOKEN (fine-grained Hugging Face token with write access to $SPACE_ID only)."
             exit 1
           fi
 
@@ -55,7 +91,6 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          pip install "huggingface_hub>=0.30"
           python - <<'PY'
           import os
           from huggingface_hub import HfApi
