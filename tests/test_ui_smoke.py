@@ -8,10 +8,13 @@ break the forward tool.
 """
 
 from datetime import date
+from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
-APP = "app/ui.py"
+# Absolute path: Streamlit >= 1.68 resolves relative AppTest paths against
+# the calling test file, not the working directory.
+APP = str(Path(__file__).resolve().parents[1] / "app" / "ui.py")
 
 
 def make_app() -> AppTest:

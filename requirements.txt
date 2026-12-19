@@ -2,7 +2,7 @@
 # Community Cloud install from this file). Pinned for reproducible builds.
 # Test-only tools (pytest, mpmath) live in requirements-dev.txt.
 radioactivedecay==0.6.1
-streamlit==1.58.0
+streamlit==1.68.0
 numpy==2.5.0
 scipy==1.18.0
 pandas==3.0.3

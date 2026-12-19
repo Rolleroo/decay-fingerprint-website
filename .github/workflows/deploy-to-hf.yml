@@ -4,12 +4,17 @@
 # or its dependencies run:
 #   1. test   -- installs the project and runs the full suite. No secrets.
 #   2. deploy -- only if tests pass, only on main. Installs nothing but a
-#                pinned huggingface_hub, then uploads the app files.
+#                pinned huggingface_hub, then:
+#                  a. refuses to deploy if requirements.txt pins a different
+#                     Streamlit than the Space's own config installs (the two
+#                     are installed together, so a mismatch breaks the build);
+#                  b. stamps the commit + date into app/_build_info.py so the
+#                     site footer shows which version is live;
+#                  c. uploads the app files.
 #
 # Only the files the app needs are uploaded (app.py, app/, requirements.txt,
 # .streamlit/). Anything that exists only on the Space -- its README config
-# header, Dockerfile, etc. -- is left untouched, so this cannot break the
-# Space's own setup.
+# header, Dockerfile, etc. -- is left untouched.
 #
 # Security:
 #   - Third-party actions are pinned to full commit SHAs (tags can be moved).
@@ -86,6 +91,40 @@ jobs:
             echo "::error::Add a secret named HF_TOKEN (fine-grained Hugging Face token with write access to $SPACE_ID only)."
             exit 1
           fi
+
+      - name: Check the Streamlit pin matches the Space's config
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os, re, sys
+          from huggingface_hub import hf_hub_download
+
+          readme = hf_hub_download(
+              repo_id=os.environ["SPACE_ID"], repo_type="space",
+              filename="README.md", token=os.environ["HF_TOKEN"],
+          )
+          header = open(readme, encoding="utf-8").read().split("---")
+          config = header[1] if len(header) > 2 else ""
+          sdk = re.search(r"^sdk:\s*(\S+)", config, re.M)
+          sdk_version = re.search(r"^sdk_version:\s*['\"]?([\w.]+)", config, re.M)
+          pin = re.search(r"^streamlit==([\w.]+)", open("requirements.txt").read(), re.M)
+          print(f"Space sdk={sdk and sdk.group(1)} sdk_version={sdk_version and sdk_version.group(1)}; "
+                f"requirements.txt streamlit=={pin and pin.group(1)}")
+          if sdk and sdk.group(1) == "streamlit" and sdk_version and pin \
+                  and sdk_version.group(1) != pin.group(1):
+              print(f"::error::requirements.txt pins streamlit=={pin.group(1)} but the Space "
+                    f"installs streamlit=={sdk_version.group(1)} (sdk_version in its README). "
+                    f"Both are installed together, so the build would fail. Change the pin "
+                    f"to {sdk_version.group(1)} (and re-run the tests), or update the Space's "
+                    f"sdk_version.")
+              sys.exit(1)
+          PY
+
+      - name: Stamp the version shown in the site footer
+        run: |
+          printf 'BUILD_SHA = "%s"\nBUILD_DATE = "%s"\n' "$GITHUB_SHA" "$(date -u +%Y-%m-%d)" > app/_build_info.py
+          cat app/_build_info.py
 
       - name: Upload app files to the Space
         env:

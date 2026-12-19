@@ -47,6 +47,7 @@ from app.engine import (
 )
 from app.ingest import IngestError, paste_text_from_upload
 from app.parsing import parse_paste
+from app.version import version_markdown
 from app.reverse import LOD_NOTE, atoms_to_display, reconstruct_from_entries
 
 # Reverse-mode material-history choice (reverse.GAP_MODES), first = default.
@@ -1381,6 +1382,7 @@ def main() -> None:
         "— include the tab, your input lines, and what you expected. The source code "
         "is [public](https://github.com/Rolleroo/decay-fingerprint-website)."
     )
+    st.caption(version_markdown())
 
 
 if __name__ == "__main__":
