@@ -1,0 +1,80 @@
+# Deploy to the Hugging Face Space on every push to main (and on demand).
+#
+# Tests run first; the Space is only updated if all of them pass.
+#
+# Only the files the app needs are uploaded (app.py, app/, requirements.txt,
+# .streamlit/). Anything that exists only on the Space -- its README config
+# header, Dockerfile, etc. -- is left untouched, so this cannot break the
+# Space's own setup.
+#
+# One-time setup: add a repository secret named HF_TOKEN holding a Hugging
+# Face access token with write access to the Space
+# (GitHub repo -> Settings -> Secrets and variables -> Actions).
+
+name: Deploy to Hugging Face Space
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-hf-space
+  cancel-in-progress: false
+
+env:
+  SPACE_ID: RadDecay/rad-decay-tool
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Run tests (deploy is skipped if any fail)
+        run: python -m pytest -q
+
+      - name: Check the HF_TOKEN secret is set
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::Add a repository secret named HF_TOKEN (Hugging Face token with write access to $SPACE_ID)."
+            exit 1
+          fi
+
+      - name: Upload app files to the Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          pip install "huggingface_hub>=0.30"
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          sha = os.environ["GITHUB_SHA"][:7]
+          info = HfApi(token=os.environ["HF_TOKEN"]).upload_folder(
+              repo_id=os.environ["SPACE_ID"],
+              repo_type="space",
+              folder_path=".",
+              allow_patterns=[
+                  "app.py",
+                  "requirements.txt",
+                  "app/*.py",
+                  ".streamlit/*",
+              ],
+              # Mirror deletions inside the app package only; nothing else
+              # on the Space is ever removed.
+              delete_patterns=["app/*.py"],
+              commit_message=f"Deploy {sha} from GitHub",
+          )
+          print("Uploaded:", info)
+          PY
