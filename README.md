@@ -139,7 +139,17 @@ trusted on visual plausibility. The suite (170 tests) covers:
   (Pu-241/Am-241 and U-238-chain cases).
 - **Unmeasured-nuclide rule** — the gamma-spec pattern (measured parent
   above, measured daughter below an unmeasured intermediate) closes the
-  self-check with the gap modelled as an assumed original state.
+  self-check with the gap modelled as an assumed original state. That
+  state is the user's choice of material history — in balance with the
+  nuclide above (natural / undisturbed, the default; branching and
+  transient equilibrium included) or absent (separated / freshly made) —
+  never inferred from half-lives. Natural uranium aged 10,000 years with
+  only U-238 and Ra-226 measured is a regression case: the answer must
+  cover the truth or be flagged unreliable.
+- **Limit-of-detection caution** — every reconstruction states that
+  below-detection values are upper bounds and should be used with
+  caution; zero entries are named, and `<` / ND / BDL values are refused
+  with an explanation rather than "not a number".
 - **Gating/flagging behaviour** — tracing back beyond ~40 half-lives is
   refused rather than fabricated; inconsistent input produces a loud
   negative-amount flag; a hard chain failure taints the whole chain, while

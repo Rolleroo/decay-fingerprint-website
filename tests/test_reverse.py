@@ -323,3 +323,121 @@ def test_fraction_mode_round_trip_preserves_relative_composition():
     ratio = row(result, "Cs-137").median_atoms / row(result, "Co-60").median_atoms
     assert ratio == pytest.approx(truth["Cs-137"] / truth["Co-60"], rel=1e-6)
     assert result.forward_check_ok
+
+
+# --- review 2026-12-19: material-history choice for mid-chain gaps ---
+
+
+def _natural_uranium_atoms() -> dict[str, float]:
+    """U-238 series in secular equilibrium (undisturbed natural uranium)."""
+    decayed = rd.Inventory({"U-238": 1.0e20}, "num").decay(5.0e6, "y")
+    return {
+        str(k): float(v)
+        for k, v in decayed.numbers().items()
+        if v > 0 and not math.isinf(nuclide_half_life_s(str(k)))
+    }
+
+
+def test_natural_material_gaps_default_to_equilibrium_not_absent():
+    # Gamma-spec pattern on old natural material: U-238 and Ra-226 measured,
+    # U-234 and Th-230 (long-lived gaps) not. The old half-life rule assumed
+    # those gaps absent and reconstructed Ra-226 ~70x too high while calling
+    # it "ok". Default is now equilibrium: Ra-226 must either cover the truth
+    # or be honestly flagged unreliable -- never a confident wrong answer.
+    truth = _natural_uranium_atoms()
+    for age_y in (50.0, 10_000.0):
+        today = forward_atoms(truth, age_y * YEAR_S)
+        result = reconstruct_t0(
+            canon_atoms({"U-238": today["U-238"], "Ra-226": today["Ra-226"]}),
+            age_y * YEAR_S, n_trials=20_000, seed=7,
+        )
+        ra = row(result, "Ra-226")
+        assert ra.unreliable or ra.lo_atoms <= truth["Ra-226"] <= ra.hi_atoms, age_y
+        for gap in ("U-234", "Th-230"):
+            g = row(result, gap)
+            assert g.assumed and "in balance with U-238" in g.assumption_note
+    # At 50 years the answer is well determined and correct.
+    today = forward_atoms(truth, 50 * YEAR_S)
+    result = reconstruct_t0(
+        canon_atoms({"U-238": today["U-238"], "Ra-226": today["Ra-226"]}),
+        50 * YEAR_S, n_trials=20_000, seed=7,
+    )
+    ra = row(result, "Ra-226")
+    assert not ra.unreliable
+    assert ra.median_atoms == pytest.approx(truth["Ra-226"], rel=0.05)
+
+
+def test_absent_gap_mode_is_the_users_explicit_choice():
+    truth = _natural_uranium_atoms()
+    today = forward_atoms(truth, 50 * YEAR_S)
+    result = reconstruct_t0(
+        canon_atoms({"U-238": today["U-238"], "Ra-226": today["Ra-226"]}),
+        50 * YEAR_S, n_trials=2_000, seed=7, gap_mode="absent",
+    )
+    assert "absent (separated material)" in row(result, "Th-230").assumption_note
+    assert any("were absent" in w for w in result.warnings)
+    with pytest.raises(ValueError):
+        reconstruct_t0(canon_atoms({"U-238": 1e20}), YEAR_S, gap_mode="auto")
+
+
+def test_equilibrium_gap_includes_branching_along_the_path():
+    from app.reverse import path_branching
+
+    assert path_branching("Bi-212", "Po-212") == pytest.approx(0.6406, rel=1e-3)
+    assert path_branching("Th-232", "Tl-208") == pytest.approx(0.3594, rel=1e-3)
+    assert path_branching("Cs-137", "Cs-137") == 1.0
+    assert path_branching("Cs-137", "U-238") == 0.0
+
+
+# --- review 2026-12-19: straddling-zero intervals ---
+
+
+def test_interval_wider_than_todays_amount_is_fail_not_consistent_with_none():
+    # Natural uranium at 10,000 y with the U-234 gap wrongly declared absent:
+    # Ra-226's interval spans roughly -10x..+10x its true original amount.
+    # That is no information, and must not read as "none present originally".
+    truth = _natural_uranium_atoms()
+    today = forward_atoms(truth, 10_000 * YEAR_S)
+    result = reconstruct_t0(
+        canon_atoms({n: today[n] for n in ("U-238", "Th-230", "Ra-226")}),
+        10_000 * YEAR_S, n_trials=20_000, seed=7, gap_mode="absent",
+    )
+    ra = row(result, "Ra-226")
+    assert ra.lo_atoms < 0 < ra.hi_atoms
+    assert ra.conditioning == "fail"
+    assert "can't tell" in ra.conditioning_note
+    assert ra.unreliable
+
+
+def test_ingrown_daughter_absent_at_t0_is_marginal_whatever_the_median_sign():
+    # Am-241 grown in from pure Pu-241: its original amount is ~0 and the MC
+    # median lands either side of zero at random. The label must not flip
+    # between "fail" and "marginal" with that sign.
+    truth = {"Pu-241": 1.0e18}
+    today = forward_atoms(truth, 20 * YEAR_S)
+    canon = canon_atoms({"Pu-241": today["Pu-241"], "Am-241": today["Am-241"]})
+    for seed in range(6):
+        result = reconstruct_t0(canon, 20 * YEAR_S, n_trials=5_000, seed=seed)
+        am = row(result, "Am-241")
+        assert am.lo_atoms < 0 < am.hi_atoms
+        assert am.conditioning == "marginal", (seed, am.median_atoms)
+        assert "consistent with none" in am.conditioning_note
+        assert not am.unreliable
+
+
+# --- review 2026-12-19: limit-of-detection caution ---
+
+
+def test_every_reconstruction_carries_the_lod_caution():
+    from app.reverse import LOD_NOTE
+
+    result = exact(canon_atoms({"Cs-137": 1.0e15}), YEAR_S)
+    assert LOD_NOTE in result.warnings
+
+
+def test_zero_entries_are_named_as_possible_detection_limits():
+    result = reconstruct_t0(
+        canon_atoms({"Pu-241": 1.0e18, "Am-241": 0.0}), 5 * YEAR_S, n_trials=2_000, seed=1
+    )
+    zero_warning = next(w for w in result.warnings if w.startswith("Entered as zero"))
+    assert "Am-241" in zero_warning and "below-detection-limit" in zero_warning

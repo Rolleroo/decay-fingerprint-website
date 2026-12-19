@@ -155,6 +155,18 @@ def parse_paste(text: str) -> ParseResult:
             continue
 
         value_token = tokens[0]
+        if value_token.startswith(("<", "≤", "<=")) or value_token.upper() in ("ND", "N.D.", "BDL", "LOD", "<LOD", "<MDA"):
+            errors.append(
+                ParseError(
+                    line_no,
+                    raw,
+                    f"'{value_token}' looks like a below-detection-limit result. That's an "
+                    f"upper bound, not a measured amount, so it can't be used as one. Leave "
+                    f"the nuclide out, or enter the limit as a plain number and treat the "
+                    f"result with caution.",
+                )
+            )
+            continue
         try:
             value = float(value_token)
         except ValueError:

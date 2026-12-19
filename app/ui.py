@@ -47,10 +47,17 @@ from app.engine import (
 )
 from app.ingest import IngestError, paste_text_from_upload
 from app.parsing import parse_paste
-from app.reverse import atoms_to_display, reconstruct_from_entries
+from app.reverse import LOD_NOTE, atoms_to_display, reconstruct_from_entries
+
+# Reverse-mode material-history choice (reverse.GAP_MODES), first = default.
+GAP_MODE_LABELS: dict[str, str] = {
+    "In balance with the nuclide above (natural or undisturbed material)": "equilibrium",
+    "Absent (chemically separated or freshly made material)": "absent",
+}
 
 TIME_UNIT_TO_SECONDS = {
     "seconds": 1.0,
+    "minutes": 60.0,
     "hours": 3600.0,
     "days": 86400.0,
     "months": 86400.0 * 365.25 / 12,
@@ -217,7 +224,7 @@ def _interval_input(
     elapsed_label: str,
     reference_label: str,
     target_label: str,
-    default_unit_index: int = 4,
+    default_unit_index: int = list(TIME_UNIT_TO_SECONDS).index("years"),
 ) -> tuple[float | None, str, str | None]:
     """Render either an elapsed-interval input or a by-dates input and return
     (seconds, human label, error message). Professionals work from reference
@@ -425,8 +432,11 @@ def _forward_tab() -> None:
             filter_value = st.number_input("Hide half-life below", min_value=0.0, value=3.0)
         with filter_unit_col:
             filter_unit = st.selectbox(
-                "Filter unit", list(TIME_UNIT_TO_SECONDS), index=3, key="filter_unit"
-            )  # months
+                "Filter unit",
+                list(TIME_UNIT_TO_SECONDS),
+                index=list(TIME_UNIT_TO_SECONDS).index("months"),
+                key="filter_unit",
+            )
         filter_threshold_s = filter_value * TIME_UNIT_TO_SECONDS[filter_unit]
         # include_stable=False: when the filter is actually engaged, stable
         # end-products are cut too, not just short-lived ones.
@@ -531,11 +541,18 @@ def _reverse_results_table(canon, result) -> pd.DataFrame:
 
 def _reverse_forward_check_table(canon, result) -> pd.DataFrame:
     is_fraction = canon.kind.startswith("fraction_")
-    measured_total = sum(row.measured_atoms for row in result.forward_check) or 1.0
+    # For fraction kinds atoms_to_display returns the matching base quantity
+    # (Bq, g or mol), so shares are taken in the same quantity the user
+    # pasted (activity / mass / mole fraction) -- not as atom shares, which
+    # showed e.g. Am-241 at 0.91 when 0.25 was pasted (review 2026-12-19).
+    measured_total = (
+        sum(atoms_to_display(r.nuclide, r.measured_atoms, canon) for r in result.forward_check)
+        or 1.0
+    )
 
     def display(nuclide: str, atoms: float) -> float:
         if is_fraction:
-            share = atoms / measured_total
+            share = atoms_to_display(nuclide, atoms, canon) / measured_total
             return share * (100.0 if canon.frac_as_percent else 1.0)
         return atoms_to_display(nuclide, atoms, canon)
 
@@ -582,6 +599,11 @@ def _reverse_tab() -> None:
                 "Lines without one get the default from Advanced options."
             ),
         )
+        st.caption(
+            "⚠️ **Limit-of-detection values:** a below-detection result is an upper "
+            "bound, not a measurement. Reconstructions that include one (as the limit or "
+            "as zero) should be used with caution — leave such nuclides out where you can."
+        )
         unit_choice, frac_as_percent = _unit_picker("rev")
         age_s, age_label, age_error = _interval_input(
             "rev",
@@ -612,6 +634,21 @@ def _reverse_tab() -> None:
                 ),
             )
             coverage_k = _sigma_convention_selector("rev")
+        gap_label = st.radio(
+            "Unmeasured nuclides between two you measured were originally…",
+            list(GAP_MODE_LABELS),
+            index=0,
+            key="rev_gap_mode",
+            help=(
+                "Only matters when you measured a nuclide and one of its descendants "
+                "but not the ones in between (e.g. U-238 and Ra-226 without U-234 and "
+                "Th-230). Natural or undisturbed material is normally in balance; "
+                "chemically separated or freshly made material starts with them absent. "
+                "Getting this wrong can make the results badly wrong, so pick what you "
+                "know of the sample's history."
+            ),
+        )
+        gap_mode = GAP_MODE_LABELS[gap_label]
         closed_system = st.checkbox(
             "I understand these results assume a **closed system**: nothing was added to or "
             "removed from the sample over the stated age except by radioactive decay. "
@@ -655,6 +692,7 @@ def _reverse_tab() -> None:
                         default_rel_sigma=default_sigma_pct / 100.0,
                         n_trials=n_trials,
                         coverage_k=coverage_k,
+                        gap_mode=gap_mode,
                     )
                 st.session_state["rev_canon"] = canon
                 st.session_state["rev_result"] = rev_result
@@ -691,6 +729,8 @@ def _reverse_tab() -> None:
             footnotes.append(w)
         elif "Negative original amounts" in w or "Self-check failed" in w:
             st.error(w)
+        elif w == LOD_NOTE:
+            st.info(w)
         else:
             st.warning(w)
 

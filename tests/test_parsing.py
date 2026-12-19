@@ -217,3 +217,13 @@ def test_more_than_two_numeric_fields_is_an_error():
     result = parse_paste("Cs-137, 1, 2, 3")
     assert not result.ok
     assert "Too many fields" in result.errors[0].message
+
+
+# --- review 2026-12-19: below-detection-limit entries ---
+
+
+@pytest.mark.parametrize("value", ["<1.2", "< 1.2", "<=0.5", "ND", "BDL", "<MDA"])
+def test_below_detection_limit_values_get_a_clear_error(value):
+    result = parse_paste(f"Am-241, {value}")
+    assert not result.entries
+    assert "below-detection-limit" in result.errors[0].message

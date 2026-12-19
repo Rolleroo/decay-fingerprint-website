@@ -213,6 +213,16 @@ def run_time_series(canon: CanonResult, times_s: list[float]) -> TimeSeriesResul
     )
 
 
+def _sf_branching(nuclide: str) -> float:
+    """Spontaneous-fission branching fraction from the library (0 if none)."""
+    if is_stable(nuclide):
+        return 0.0
+    nuc = rd.Nuclide(nuclide)
+    return sum(
+        float(bf) for child, bf in zip(nuc.progeny(), nuc.branching_fractions()) if child == "SF"
+    )
+
+
 def audit_conservation(result: TimeSeriesResult, rtol: float = 1e-4) -> list[str]:
     """Layer-3 conservation self-audit (validation spec Sec 6): laws that
     must hold on *every* calculation regardless of input, run live as a
@@ -261,15 +271,26 @@ def audit_conservation(result: TimeSeriesResult, rtol: float = 1e-4) -> list[str
 
     # 3. Atom-count conservation across the series (one parent nucleus becomes
     #    one daughter nucleus at every decay, so the total is invariant). Only
-    #    checkable when a t=0 baseline is present.
+    #    checkable when a t=0 baseline is present. Exception: spontaneous
+    #    fission removes atoms from the tracked inventory (the library has no
+    #    fission yields behind its 'SF' branch -- the declared scope
+    #    boundary), so when any nuclide present can fission the law weakens
+    #    to "atoms are never created" (review 2026-12-19: Cf-252, 3% SF,
+    #    raised a false "likely wrong" error on a correct result).
     if len(result.times_s) >= 2 and result.times_s[0] == 0.0:
         totals = [
             sum(result.atoms[n][i] for n in result.nuclides) for i in range(len(result.times_s))
         ]
         initial = totals[0]
+        # Fission can remove at most (largest SF branching fraction present)
+        # of the atoms that decayed, which is bounded by the initial total.
+        max_sf = max((_sf_branching(n) for n in result.nuclides), default=0.0)
         if initial > 0:
             for i, tot in enumerate(totals):
-                if abs(tot - initial) > rtol * initial:
+                drift = tot - initial
+                if drift < 0 and -drift <= (max_sf + rtol) * initial:
+                    continue
+                if abs(drift) > rtol * initial:
                     breaches.append(
                         f"Atom count not conserved: {tot:.6g} at t={result.times_s[i]:.3g} s "
                         f"vs {initial:.6g} at t=0."

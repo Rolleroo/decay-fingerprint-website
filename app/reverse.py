@@ -79,13 +79,37 @@ GATE_HALF_LIVES = 40.0
 # with an uncertainty (reverse spec Sec 4 engine rules), never as a
 # pseudo-measurement of its present-day state -- assuming the present and
 # back-solving would amplify the assumption's uncertainty by e^{+lambda*t}
-# and swamp the daughter below the gap. A gap short-lived enough to have
-# equilibrated within the interval is assumed at equilibrium with its
-# nearest measured ancestor at t=0; longer-lived gaps are assumed absent
-# at t=0. Either way the assumption carries this (loose, deliberately
-# honest) 1-sigma relative uncertainty, propagated through the MC and
-# surfaced via the assumption flag.
+# and swamp the daughter below the gap. Which initial state to assume is a
+# statement about the material's history, so it is the user's choice
+# (``gap_mode``), never inferred from half-lives:
+#
+#   * "equilibrium" (default) -- undisturbed / natural material: every gap
+#     was in balance (secular equilibrium) with its nearest measured
+#     ancestor at t=0, branching fractions along the path included.
+#   * "absent" -- chemically separated or freshly produced material: every
+#     gap was absent at t=0.
+#
+# (Review 2026-12-19: the earlier half-life-based rule assumed long-lived
+# gaps absent, which for natural uranium aged 10,000 y with only U-238 and
+# Ra-226 measured reconstructed Ra-226 ~70x too high while reporting it
+# "ok". The history of the material, not the gap's half-life, decides.)
+#
+# Either way the assumption carries this (loose, deliberately honest)
+# 1-sigma relative uncertainty, propagated through the MC and surfaced via
+# the assumption flag.
 ASSUMED_GAP_REL_SIGMA = 0.5
+GAP_MODES = ("equilibrium", "absent")
+DEFAULT_GAP_MODE = "equilibrium"
+
+# Standing caution shown with every reconstruction (review 2026-12-19).
+LOD_NOTE = (
+    "Limit-of-detection values: this reconstruction treats every value as a real "
+    "measurement. A below-detection-limit result is only an upper bound, so "
+    "reconstructions that include one — as the limit itself or as zero — should be "
+    "used with caution, especially for short-lived nuclides and the decay products "
+    "below them. Where you can, leave below-limit nuclides out or give them a "
+    "realistic uncertainty."
+)
 
 # Conditioning thresholds. The underlying figures (reach-back in
 # half-lives; relative half-width of the 95% MC interval) are always
@@ -147,6 +171,22 @@ def _chain_distance(ancestor: str, target: str) -> int:
         if target in frontier:
             return steps
     return -1
+
+
+@lru_cache(maxsize=None)
+def path_branching(ancestor: str, target: str) -> float:
+    """Total branching fraction from ``ancestor`` down to ``target``: the
+    sum over every decay path of the product of branching fractions along
+    it (1.0 when they are the same nuclide, 0.0 when unreachable). In
+    secular equilibrium the target's activity is this fraction of the
+    ancestor's."""
+    if ancestor == target:
+        return 1.0
+    total = 0.0
+    for child, bf in direct_progeny(ancestor):
+        if child == target or target in descendants(child):
+            total += bf * path_branching(child, target)
+    return total
 
 
 def _toposort(nuclides: list[str]) -> list[str]:
@@ -314,16 +354,20 @@ def reconstruct_t0(
     default_rel_sigma: float = DEFAULT_REL_SIGMA,
     n_trials: int = DEFAULT_TRIALS,
     seed: int | None = None,
+    gap_mode: str = DEFAULT_GAP_MODE,
 ) -> ReverseResult:
     """Reconstruct the t=0 composition from a present-day measurement.
 
     ``canon`` is the canonicalized present-day paste (same module as
     forward). ``sigma_atoms`` gives per-nuclide 1-sigma uncertainties in
     atoms (see ``sigma_atoms_from_entries``); nuclides missing from it get
-    ``default_rel_sigma`` times their measured atoms.
+    ``default_rel_sigma`` times their measured atoms. ``gap_mode`` is the
+    user's statement about unmeasured in-between nuclides (see GAP_MODES).
     """
     if age_s <= 0:
         raise ValueError("Known age must be positive.")
+    if gap_mode not in GAP_MODES:
+        raise ValueError(f"gap_mode must be one of {GAP_MODES}.")
 
     warnings: list[str] = []
 
@@ -399,13 +443,22 @@ def reconstruct_t0(
             )
             continue
         nearest = min(anc_candidates, key=lambda m: _chain_distance(m, u))
-        # Equal-activity (secular equilibrium) inventory relative to the
-        # anchor's own t=0 amount: N_u = N_anc * lambda_anc / lambda_u.
-        eq_ratio = nuclide_half_life_s(u) / nuclide_half_life_s(nearest)
-        if nuclide_half_life_s(u) <= age_s / 2:
+        # Equilibrium inventory relative to the anchor's own t=0 amount,
+        # branching along the path included. General parent-daughter
+        # equilibrium: N_u = N_anc * BF * lambda_anc / (lambda_u - lambda_anc),
+        # which is transient equilibrium when the gap is only somewhat
+        # shorter-lived (e.g. Mo-99 -> Tc-99m) and reduces to secular
+        # equilibrium (lambda_anc / lambda_u) when it is much shorter-lived.
+        # A gap longer-lived than its anchor has no equilibrium with it; the
+        # secular ratio is kept there as a loose, flagged prior.
+        lam_anc = LN2 / nuclide_half_life_s(nearest)
+        lam_u = LN2 / nuclide_half_life_s(u)
+        bf = path_branching(nearest, u)
+        eq_ratio = bf * (lam_anc / (lam_u - lam_anc) if lam_u > lam_anc else lam_anc / lam_u)
+        if gap_mode == "equilibrium":
             is_eq, note = True, f"not measured — assumed originally in balance with {nearest}"
         else:
-            is_eq, note = False, "not measured — assumed originally absent (its half-life is close to the age)"
+            is_eq, note = False, "not measured — assumed originally absent (separated material)"
         assumed_members[u] = (eq_ratio, nearest, is_eq, note)
 
     # --- assemble the (square, triangular) system ---
@@ -518,12 +571,27 @@ def reconstruct_t0(
             # inconsistent with pure decay over this age.
             conditioning = "fail"
             notes.append("reconstructs to a negative amount — not consistent with pure decay over this age")
-        elif median < 0:
-            # Median negative but the interval straddles zero: consistent
-            # with ~zero at t=0. This is the *expected* result for an
-            # in-grown daughter that was essentially absent originally, so
-            # it is not a failure -- flag it as marginal and do not let it
-            # taint its parent chain (refinement 2026-07-03).
+        elif lo[i] < 0 < hi[i] and values[i] > 0 and max(-lo[i], hi[i]) > values[i]:
+            # The interval straddles zero, but so widely that the original
+            # amount could be anything from "none" to more than is present
+            # today. That is not evidence of absence -- it is no information
+            # (review 2026-12-19: a +/-1000%-of-truth interval was being
+            # labelled "consistent with none present").
+            conditioning = "fail"
+            notes.append(
+                "can't tell how much was present originally — the 95% interval "
+                "is wider than today's measured amount"
+            )
+        elif lo[i] < 0 < hi[i]:
+            # The interval straddles zero within a range small next to
+            # today's amount: consistent with ~zero at t=0. This is the
+            # *expected* result for an in-grown daughter that was essentially
+            # absent originally, so it is not a failure -- flag it as
+            # marginal and do not let it taint its parent chain (refinement
+            # 2026-07-03). Keyed on the interval, not the median's sign: the
+            # median of a truly-absent daughter lands either side of zero at
+            # random, and used to flip between "fail" and "marginal" with it
+            # (review 2026-12-19).
             conditioning = "marginal"
             notes.append("consistent with none present originally (likely an in-grown daughter)")
         elif rel_width > REL_WIDTH_MARGINAL:
@@ -681,10 +749,33 @@ def reconstruct_t0(
                 "reconstruction is unreliable — treat every value below with caution."
             )
 
+    # Limit-of-detection caution (review 2026-12-19). A "below detection"
+    # entry is an upper bound, not a measurement, but the back-solve treats
+    # every line as a measured amount: it pins that nuclide's history and is
+    # subtracted as ingrowth from its descendants, and short-lived nuclides
+    # amplify it by 2^(half-lives back). Zero is the usual way such values
+    # get pasted, so those lines are named explicitly.
+    zero_lines = sorted(n for n in measured_set if measured[n] == 0.0)
+    if zero_lines:
+        warnings.append(
+            f"Entered as zero: {', '.join(zero_lines)}. If any of these are "
+            f"below-detection-limit results, treat this reconstruction with caution: "
+            f"a detection limit is an upper bound, not a measurement, but it is "
+            f"used here as if it were measured — including in working out how "
+            f"much their decay products grew in."
+        )
+    warnings.append(LOD_NOTE)
+
+    gap_wording = (
+        "unmeasured nuclides between two measured ones were in balance with the "
+        "measured nuclide above them"
+        if gap_mode == "equilibrium"
+        else "unmeasured nuclides between two measured ones were absent"
+    )
     warnings.append(
         "This result assumes a closed system — nothing was added to or removed from "
-        "the sample except by radioactive decay — and that any nuclide you did not "
-        "list was absent."
+        "the sample except by radioactive decay — that "
+        f"{gap_wording}, and that any other nuclide you did not list was absent."
     )
 
     # Preserve topological order for solved rows, then gated ones.
@@ -708,13 +799,15 @@ def reconstruct_from_entries(
     n_trials: int = DEFAULT_TRIALS,
     seed: int | None = None,
     coverage_k: float = 1.0,
+    gap_mode: str = DEFAULT_GAP_MODE,
 ) -> ReverseResult:
     """UI-facing convenience: derive per-nuclide sigmas from the parsed
     lines (stable nuclides skipped before any unit conversion, since a
     stable nuclide has no activity) and run the Mode B reconstruction.
 
     ``coverage_k`` is the coverage factor of the pasted uncertainties
-    (see ``sigma_atoms_from_entries``)."""
+    (see ``sigma_atoms_from_entries``); ``gap_mode`` is the material-history
+    choice for unmeasured in-between nuclides (see GAP_MODES)."""
     radioactive = {n: v for n, v in canon.contents.items() if not is_stable(n)}
     canon_radioactive = dataclasses.replace(canon, contents=radioactive)
     atoms = measured_atoms_from_canon(canon_radioactive)
@@ -728,4 +821,5 @@ def reconstruct_from_entries(
         default_rel_sigma=default_rel_sigma,
         n_trials=n_trials,
         seed=seed,
+        gap_mode=gap_mode,
     )

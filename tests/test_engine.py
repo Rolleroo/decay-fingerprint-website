@@ -283,3 +283,25 @@ def test_extreme_half_life_spread_does_not_break_the_solve():
         for value in series:
             assert math.isfinite(value), f"{nuclide} produced a non-finite activity"
             assert value >= -1e-6
+
+
+# --- review 2026-12-19: spontaneous fission vs the atom-conservation audit ---
+
+
+def test_audit_clean_when_spontaneous_fission_removes_atoms():
+    # Cf-252 loses ~3% of its decays to spontaneous fission, whose products
+    # the library does not track, so tracked atoms genuinely fall. That is
+    # correct physics and must not raise a "likely wrong" error.
+    hl = rd.Nuclide("Cf-252").half_life("s")
+    result = series_for("Cf-252, 1e9", "Bq", times_s=[0.0, 0.5 * hl, 2 * hl, 10 * hl])
+    assert audit_conservation(result) == []
+
+
+def test_audit_still_detects_losses_beyond_what_fission_explains():
+    hl = rd.Nuclide("Cf-252").half_life("s")
+    result = series_for("Cf-252, 1e9", "Bq", times_s=[0.0, 2 * hl])
+    atoms = {n: list(v) for n, v in result.atoms.items()}
+    atoms["Cf-252"][1] *= 0.5  # far more than the 3% SF branch can remove
+    atoms["Cm-248"][1] *= 0.5
+    poisoned = dataclasses.replace(result, atoms=atoms)
+    assert any("Atom count not conserved" in b for b in audit_conservation(poisoned))
